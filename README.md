@@ -48,6 +48,7 @@ Inertia and React, or htmx.
 - Likes and any reactions you allow: one of each per user, even under concurrent requests,
   counted in columns rather than with `COUNT` on every page
 - The viewer's own reactions for a whole page in one query
+- Links to any comment: the page it's on, for notifications
 - Comment counts on your models through `with_count`, without N+1 queries
 - `@name` mentions, announced once per user when the comment is visible
 - A default policy: authors edit and remove their own, within an edit window; moderators do
@@ -302,6 +303,23 @@ Approved comments are `visible`. A removed comment that still has replies is `de
 unapproved comment with approved replies is `hidden`: both stay as placeholders with
 `"comment": null`, so nothing of their text or author reaches the page, and their replies keep
 their place. Unapproved comments without approved replies are left out.
+
+### Linking to a comment
+
+A notification such as "Bob replied to you" needs a link to one comment, on the page that shows
+it. `locate` finds that page, with the same sort, page size, and depth your page uses:
+
+```rust
+if let Some(place) = Comment::threads(post.clone()).sort(Sort::Best).depth(3).locate(&reply).await? {
+    // `cut_at`: the reply is deeper than the page loads, so link to the "more replies" above it.
+    let anchor = place.cut_at.unwrap_or(place.comment_id);
+    let url = format!("/posts/{}?sort=best&page={}#comment-{anchor}", post.id, place.page);
+}
+```
+
+One query counts the threads before the comment's thread, so the page is right for the order at
+the time of the click. `locate` returns `None` when the comment's thread isn't on those pages,
+such as for a pending comment with nothing approved in its thread.
 
 For anything else, `Comment::on(post)` is a regular query on every comment of a model, in any
 status, and `Comment` is a regular model: `with`, `filter`, and `paginate` all work.
