@@ -1,0 +1,37 @@
+[package]
+name = "laravel-comments"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.99"
+license = "MIT OR Apache-2.0"
+description = "Comments for Laravel Rust models: threaded replies, moderation, reactions, and events, without N+1 queries."
+repository = "https://github.com/axvilab/laravel-comments-rs"
+documentation = "https://docs.rs/laravel-comments"
+readme = "README.md"
+keywords = ["laravel", "comments", "threads", "moderation", "reactions"]
+categories = ["database", "web-programming"]
+include = ["src/**", "database/migrations/**", "build.rs", "Cargo.toml", "README.md", "LICENSE-MIT", "LICENSE-APACHE", "CHANGELOG.md"]
+
+[features]
+## Enables Laravel's SQLite driver. Applications usually enable their driver on `laravel-rust`
+## themselves, so these features only matter when nothing else selects a driver.
+sqlite = ["laravel-rust/database-sqlite", "laravel-nestedset/sqlite"]
+## Enables Laravel's PostgreSQL driver.
+postgres = ["laravel-rust/database-postgres", "laravel-nestedset/postgres"]
+## Enables Laravel's MySQL and MariaDB driver.
+mysql = ["laravel-rust/database-mysql", "laravel-nestedset/mysql"]
+
+[dependencies]
+laravel-rust = { version = "0.1.4", default-features = false, features = ["database"] }
+laravel-nestedset = { version = "0.2", default-features = false }
+serde = { version = "1", features = ["derive"] }
+
+[dev-dependencies]
+laravel-rust = { version = "0.1.4", default-features = false, features = ["database", "database-sqlite"] }
+laravel-nestedset = { version = "0.2", features = ["sqlite"] }
+tokio = { version = "1", features = ["macros", "rt-multi-thread"] }
+serde_json = "1"
+futures = "0.3"
+
+[package.metadata.docs.rs]
+features = ["sqlite"]
