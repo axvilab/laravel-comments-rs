@@ -23,7 +23,12 @@ Inertia and React, or htmx.
 - [Editing and removing](#editing-and-removing)
 - [Reactions](#reactions)
 - [Counting comments](#counting-comments)
+- [Mentions](#mentions)
+- [Who may do what](#who-may-do-what)
+- [Rate limiting](#rate-limiting)
+- [Markdown](#markdown)
 - [Events](#events)
+- [Broadcasting](#broadcasting)
 - [Drawing the UI yourself](#drawing-the-ui-yourself)
 - [Configuration](#configuration)
 - [How it works](#how-it-works)
@@ -39,12 +44,18 @@ Inertia and React, or htmx.
 - Moderation: pending, approved, spam, and rejected, with automatic approval by a setting or a
   rule of your own, such as a spam check
 - Removing a comment never breaks a thread: a comment with replies leaves a placeholder
-- Editing with an `edited_at` mark
+- Editing with an `edited_at` mark, and the text before each edit kept
 - Likes and any reactions you allow: one of each per user, even under concurrent requests,
   counted in columns rather than with `COUNT` on every page
 - The viewer's own reactions for a whole page in one query
 - Comment counts on your models through `with_count`, without N+1 queries
-- Events for every change, for notifications, search indexes, or live updates
+- `@name` mentions, announced once per user when the comment is visible
+- A default policy: authors edit and remove their own, within an edit window; moderators do
+  everything
+- A rate limit for posting, per user or per guest's IP address
+- Markdown rendered as safe HTML, behind the `markdown` feature
+- Events for every change, for notifications, search indexes, or live updates, and broadcasting
+  on a channel per commented model
 - Ready to serialize: a page of threads is one `Serialize` value for JSON or a template
 - Tested on SQLite, PostgreSQL, and MySQL, including concurrent likes and replies, and query counts
 
@@ -52,7 +63,7 @@ Inertia and React, or htmx.
 
 ```toml
 [dependencies]
-laravel-comments = "0.1"
+laravel-comments = "0.2"
 ```
 
 The package uses the database driver your application enables on `laravel-rust`: SQLite,
@@ -62,7 +73,7 @@ On MySQL and MariaDB, enable the `mysql` feature:
 
 ```toml
 [dependencies]
-laravel-comments = { version = "0.1", features = ["mysql"] }
+laravel-comments = { version = "0.2", features = ["mysql"] }
 ```
 
 It makes replies lock their thread with a named lock. Without it, InnoDB's gap locks make
@@ -80,8 +91,8 @@ Application::configure()
     })
 ```
 
-The provider adds the package's migrations, which create `comments`, `comment_reactions`, and
-`comment_reaction_counts`:
+The provider adds the package's migrations, which create `comments`, `comment_reactions`,
+`comment_reaction_counts`, `comment_mentions`, and `comment_revisions`:
 
 ```shell
 laravel migrate
@@ -337,8 +348,17 @@ comment.edit("Fixed a typo").await?;   // sets `edited_at`
 let placeholder = comment.remove().await?;
 ```
 
+Each edit keeps the text it replaces, for moderators and "show edits" links:
+
+```rust
+let earlier: Vec<CommentRevision> = comment.revisions().get().await?; // newest first
+```
+
+`COMMENTS_REVISIONS=false` stops keeping them.
+
 Removing a comment never breaks a thread. A comment with replies becomes a placeholder: its text,
-author, and guest details are cleared, `deleted_at` is set, and its replies stay where they were.
+author, guest details, earlier texts, and mentions are cleared, `deleted_at` is set, and its
+replies stay where they were.
 A comment without replies is deleted, together with its reactions, and so is every placeholder
 above it that has no replies left. `remove` returns whether a placeholder stays.
 
@@ -378,17 +398,110 @@ let posts = Post::query().with_count(Post::comments).get().await?;
 let count = posts[0].comments.count();
 ```
 
+## Mentions
+
+Tell the provider how to find users by name, and `@name` in a comment mentions them:
+
+```rust
+providers.add(CommentsServiceProvider::new().mentions_with(async |names: Vec<String>| {
+    User::query().filter(User::username.is_in(names)).pluck(User::id).await
+}));
+```
+
+The rule gets the names, lowercased, and returns the users' keys. An `@` inside a word, as in an
+email address, doesn't count, nor does anything in `` `code` ``; a trailing `.` or `-` ends the
+sentence, not the name. `laravel_comments::mentions(text)` shows what a text mentions.
+
+Each mentioned user gets one `UserMentioned` event, once the comment is visible: at posting when
+it's approved, at its approval otherwise, or when an edit adds the mention. Approving a comment
+again, or editing it without new mentions, announces nobody twice. Authors don't mention
+themselves. Sending the notification is your listener's job:
+
+```rust
+#[listener]
+pub async fn notify_mentioned(event: Event<UserMentioned>) -> laravel::Result<()> {
+    let user = User::find_or_fail(event.user_id).await?;
+    // Mail the user, or store a notification...
+    Ok(())
+}
+```
+
+## Who may do what
+
+`comment_policy!` declares a policy with sensible defaults:
+
+```rust
+laravel_comments::comment_policy! {
+    pub struct CommentPolicy for Comment
+}
+```
+
+| Ability | Who |
+| --- | --- |
+| `update` | The author, within `COMMENTS_EDIT_WINDOW` minutes of posting (no limit by default), and moderators; nobody on a removed comment |
+| `delete` | The author and moderators |
+| `reply` | Anyone, on an approved comment that isn't removed |
+| `moderate` | Moderators |
+
+Moderators are the users whose `Commenter::is_moderator` returns `true`:
+
+```rust
+impl Commenter for User {
+    fn commenter_id(&self) -> i64 {
+        self.id
+    }
+
+    fn is_moderator(&self) -> bool {
+        self.role == Role::Admin
+    }
+}
+```
+
+Check the abilities as any policy's: `user.authorize(CommentPolicy::update, &comment).await?`.
+For other rules, write the policy yourself and call `laravel_comments::abilities::can_edit` and
+the other functions where the defaults suit you.
+
+## Rate limiting
+
+`throttle` counts a comment against `COMMENTS_RATE_LIMIT` comments a minute (10 by default):
+users by their key, guests by their IP address. Over the limit, it fails with Laravel Rust's
+`TooManyAttempts`, a `429` response with `Retry-After`:
+
+```rust
+pub async fn store(post: Post, Authenticated(user): Authenticated<User>, request: Request) -> laravel::Result<Json<Comment>> {
+    laravel_comments::throttle(Author::user(&user), request.ip()).await?;
+    // Validate and post...
+}
+```
+
+## Markdown
+
+With the `markdown` feature, comments may be written in Markdown and shown as safe HTML:
+
+```toml
+laravel-comments = { version = "0.2", features = ["markdown"] }
+```
+
+`comment.body_html()` and `laravel_comments::markdown::to_html(text)` render it, and each visible
+node of a thread page carries `body_html`. The text is still stored as written. Raw HTML in it
+shows as text, links keep only `http`, `https`, and `mailto` addresses and get
+`rel="nofollow ugc noopener noreferrer"`, and images are dropped, so a comment can't load
+anything into the page; [`ammonia`](https://crates.io/crates/ammonia) cleans the result. The
+package's tests try twenty kinds of script and request injection on it. In a template, print it
+as it is: `{{ node.body_html|safe }}`.
+
 ## Events
 
 | Event | When | Fields |
 | --- | --- | --- |
 | `CommentPosted` | A comment or reply was posted | `comment_id`, `commentable_type`, `commentable_id`, `parent_id`, `author_id`, `status` |
-| `CommentModerated` | A moderator changed the status | `comment_id`, `from`, `to` |
-| `CommentApproved` | A moderator approved a comment | `comment_id` |
-| `CommentEdited` | The text was edited | `comment_id` |
-| `CommentDeleted` | A comment was removed | `comment_id`, `placeholder` |
-| `ReactionAdded` | Someone reacted | `comment_id`, `user_id`, `reaction` |
-| `ReactionRemoved` | Someone took a reaction back | `comment_id`, `user_id`, `reaction` |
+| `CommentModerated` | A moderator changed the status | `comment_id`, `commentable_type`, `commentable_id`, `from`, `to` |
+| `CommentApproved` | A moderator approved a comment | `comment_id`, `commentable_type`, `commentable_id` |
+| `CommentEdited` | The text was edited | `comment_id`, `commentable_type`, `commentable_id`, `status` |
+| `CommentDeleted` | A comment was removed | `comment_id`, `commentable_type`, `commentable_id`, `placeholder`, `status` |
+| `ReactionAdded` | Someone reacted | `comment_id`, `commentable_type`, `commentable_id`, `user_id`, `reaction` |
+| `ReactionRemoved` | Someone took a reaction back | `comment_id`, `commentable_type`, `commentable_id`, `user_id`, `reaction` |
+| `UserMentioned` | A visible comment mentions a user | `comment_id`, `commentable_type`, `commentable_id`, `user_id`, `author_id` |
 
 They're in `laravel_comments::events` and carry keys, so a listener loads what it needs:
 
@@ -403,6 +516,21 @@ pub async fn notify_the_author(event: Event<CommentPosted>) -> laravel::Result<(
     Ok(())
 }
 ```
+
+## Broadcasting
+
+To update open pages live, broadcast the events with
+[Laravel Rust's broadcasting](https://github.com/laravel/rust-framework/blob/0.x/docs/broadcasting.md):
+
+```ini
+COMMENTS_BROADCAST=private   # or public; off by default
+```
+
+Each event then broadcasts on the channel of the model its comment belongs to,
+`comments.{commentable_type}.{commentable_id}`, such as `private-comments.post.42`. Authorize
+the private channel as any other. Events about a comment nobody else may see yet, such as a
+pending reply or its edits, don't broadcast, and no broadcast carries a comment's text: a page
+that hears one reloads the thread it shows. `UserMentioned` never broadcasts.
 
 ## Drawing the UI yourself
 
@@ -447,6 +575,10 @@ htmx, return the rendered thread for the part of the page that changed.
 | `COMMENTS_MAX_LENGTH` | `10000` | The most characters a comment may have |
 | `COMMENTS_REACTIONS` | `like` | The reactions people may leave, separated by commas |
 | `COMMENTS_AUTO_APPROVE` | `users` | Which new comments are approved at once: `everyone`, `users`, or `nobody` |
+| `COMMENTS_EDIT_WINDOW` | `0` | For how many minutes authors may edit, by the default policy; `0` for no limit |
+| `COMMENTS_RATE_LIMIT` | `10` | How many comments an author may post a minute, by `throttle`; `0` for no limit |
+| `COMMENTS_REVISIONS` | `true` | Whether to keep the text before each edit |
+| `COMMENTS_BROADCAST` | `off` | Whether the events broadcast: `off`, `public`, or `private` |
 
 You may also change them in `src/app.rs`:
 
@@ -481,9 +613,6 @@ Application::configure().with_config(|config, _| {
 
 ## Roadmap
 
-- **0.2:** `@mentions` with a `UserMentioned` event; broadcasting the events over Laravel Rust's
-  broadcasting; default policies; a rate limit helper for posting; a `markdown` feature that
-  renders safely with `pulldown-cmark` and `ammonia`; edit history.
 - **0.3:** reports and bans; pinned comments; closing a thread; links to a comment on any page;
   ranking by Wilson score.
 
@@ -502,7 +631,7 @@ docker compose up -d
 docker run --rm --network host -v "$PWD":/app -w /app \
     -e COMMENTS_TEST_POSTGRES_URL=postgres://postgres:secret@127.0.0.1:55432/postgres \
     -e COMMENTS_TEST_MYSQL_URL=mysql://root:secret@127.0.0.1:53306/comments \
-    rust:1.99 cargo test --features postgres,mysql
+    rust:1.99 cargo test --features postgres,mysql,markdown
 ```
 
 ## License

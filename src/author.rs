@@ -16,6 +16,12 @@
 pub trait Commenter {
     /// The user's key, which the comment's `author_id` stores.
     fn commenter_id(&self) -> i64;
+
+    /// Whether the user moderates comments: edits, removes, and moderates anyone's. `false` by
+    /// default.
+    fn is_moderator(&self) -> bool {
+        false
+    }
 }
 
 /// The author of a new comment.

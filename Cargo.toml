@@ -1,6 +1,6 @@
 [package]
 name = "laravel-comments"
-version = "0.1.0"
+version = "0.2.0"
 edition = "2024"
 rust-version = "1.99"
 license = "MIT OR Apache-2.0"
@@ -21,11 +21,15 @@ postgres = ["laravel-rust/database-postgres", "laravel-nestedset/postgres"]
 ## Enables Laravel's MySQL and MariaDB driver, and the named locks that keep writes to
 ## neighbouring threads from deadlocking there. Enable it on MySQL and MariaDB.
 mysql = ["laravel-rust/database-mysql", "laravel-nestedset/mysql"]
+## Renders comments' Markdown as safe HTML: `markdown::to_html` and `body_html` in threads.
+markdown = ["dep:pulldown-cmark", "dep:ammonia"]
 
 [dependencies]
 laravel-rust = { version = "0.1.4", default-features = false, features = ["database"] }
 laravel-nestedset = { version = "0.2.3", default-features = false }
 serde = { version = "1", features = ["derive"] }
+pulldown-cmark = { version = "0.13", default-features = false, features = ["html"], optional = true }
+ammonia = { version = "4", optional = true }
 
 [dev-dependencies]
 laravel-rust = { version = "0.1.4", default-features = false, features = ["database", "database-sqlite", "minijinja"] }
@@ -35,4 +39,4 @@ serde_json = "1"
 futures = "0.3"
 
 [package.metadata.docs.rs]
-features = ["sqlite"]
+features = ["sqlite", "markdown"]
