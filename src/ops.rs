@@ -26,8 +26,10 @@ pub(crate) async fn post<C: CommentModel>(
     let columns = C::COLUMNS;
     let status = status_for(&config, new_comment(on.morph().name(), *on.key(), None, &author, body)).await?;
 
-    // Every top-level comment starts its own tree, so its bounds are always 1 and 2 and the
-    // insert needs no lock on other trees.
+    // Every top-level comment starts a tree of its own under a new ULID, so no other writer can
+    // be in that tree: its bounds are 1 and 2, and the insert needs no lock. Even nestedset's
+    // `create_root_in` would lock more than that on MySQL, where new roots take turns across
+    // the table.
     let mut create = author_values::<C>(CreateBuilder::new(), &author)?
         .set(columns.commentable_type, on.morph())
         .set(columns.commentable_id, *on.key())
