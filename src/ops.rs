@@ -11,6 +11,12 @@ use crate::model::CommentModel;
 use crate::moderation::{ModerationRule, NewComment};
 use crate::status::Status;
 
+/// How many times a write runs when the database aborts it for a deadlock. MySQL's gap locks
+/// make deadlocks between concurrent writes to neighbouring threads possible; its documentation
+/// tells applications to run the transaction again. Inside a transaction of the application's,
+/// the write runs once, as only the outermost transaction can retry.
+pub(crate) const ATTEMPTS: u32 = 5;
+
 pub(crate) fn config() -> CommentsConfig {
     laravel::config().section::<CommentsConfig>().clone()
 }
@@ -30,18 +36,22 @@ pub(crate) async fn post<C: CommentModel>(
     // be in that tree: its bounds are 1 and 2, and the insert needs no lock. Even nestedset's
     // `create_root_in` would lock more than that on MySQL, where new roots take turns across
     // the table.
-    let mut create = author_values::<C>(CreateBuilder::new(), &author)?
-        .set(columns.commentable_type, on.morph())
-        .set(columns.commentable_id, *on.key())
-        .set(columns.thread, laravel::str::ulid().to_string())
-        .set(columns.body, body.to_owned())
-        .set(columns.status, status)
-        .set(C::lft_column(), 1)
-        .set(C::rgt_column(), 2);
-    if let Some(depth) = C::depth_column() {
-        create = create.set(depth, 0);
-    }
-    let comment: C = create.await?;
+    check_author(&author)?;
+    let comment: C = db::transaction_with_attempts(ATTEMPTS, async |_| {
+        let mut create = author_values::<C>(CreateBuilder::new(), &author)
+            .set(columns.commentable_type, on.morph())
+            .set(columns.commentable_id, *on.key())
+            .set(columns.thread, laravel::str::ulid().to_string())
+            .set(columns.body, body.to_owned())
+            .set(columns.status, status)
+            .set(C::lft_column(), 1)
+            .set(C::rgt_column(), 2);
+        if let Some(depth) = C::depth_column() {
+            create = create.set(depth, 0);
+        }
+        create.await
+    })
+    .await?;
 
     posted(&comment).await?;
     Ok(comment)
@@ -69,28 +79,30 @@ pub(crate) async fn reply<C: CommentModel>(
     let too_deep = row.depth >= config.max_depth;
 
     let columns = C::COLUMNS;
+    check_author(&author)?;
     let status = status_for(
         &config,
         new_comment(commentable_type.name(), commentable_id, Some(parent_id), &author, body),
     )
     .await?;
-    let create = author_values::<C>(CreateBuilder::new(), &author)?
-        .set(columns.commentable_type, commentable_type)
-        .set(columns.commentable_id, commentable_id)
-        .set(columns.body, body.to_owned())
-        .set(columns.status, status);
 
-    let reply = db::transaction(async |_| {
+    let start = &*parent;
+    let reply = db::transaction_with_attempts(ATTEMPTS, async |_| {
+        let create = author_values::<C>(CreateBuilder::new(), &author)
+            .set(columns.commentable_type, commentable_type)
+            .set(columns.commentable_id, commentable_id)
+            .set(columns.body, body.to_owned())
+            .set(columns.status, status);
         // Below the deepest level, a reply joins its parent's replies, as on Reddit.
         let mut anchor = if too_deep {
-            parent
+            start
                 .ancestors()
                 .filter(depth_is::<C>(config.max_depth - 1))
                 .first()
                 .await?
                 .ok_or(CommentError::NotFound { id: parent_id })?
         } else {
-            parent.clone()
+            start.clone()
         };
         let reply = anchor.create_child(create).await?;
         if status == Status::Approved {
@@ -132,11 +144,15 @@ pub(crate) async fn moderate<C: CommentModel>(comment: &mut C, to: Status) -> la
     }
 
     let columns = C::COLUMNS;
-    db::transaction(async |_| {
-        UpdateBuilder::new(&mut *comment)
-            .set(columns.status, to)
-            .set(columns.moderated_at, laravel::now())
-            .await?;
+    db::transaction_with_attempts(ATTEMPTS, async |_| {
+        let now = laravel::now().timestamp();
+        let mut values = Values::new()
+            .set(columns.status.name(), to)
+            .set(columns.moderated_at.name(), now);
+        if let Some(stamp) = C::META.updated_at {
+            values = values.set(stamp.name, now);
+        }
+        C::new_query().filter(C::META.key.eq(id)).update_values(values).await?;
         if let Some(parent_id) = parent_id {
             if to == Status::Approved {
                 adjust_replies::<C>(parent_id, 1).await?;
@@ -147,6 +163,7 @@ pub(crate) async fn moderate<C: CommentModel>(comment: &mut C, to: Status) -> la
         Ok(())
     })
     .await?;
+    *comment = find::<C>(id).await?;
 
     CommentModerated {
         comment_id: id,
@@ -165,13 +182,13 @@ pub(crate) async fn moderate<C: CommentModel>(comment: &mut C, to: Status) -> la
 /// so is every placeholder above it that has no replies left. Returns whether a placeholder stays.
 pub(crate) async fn remove<C: CommentModel>(comment: C) -> laravel::Result<bool> {
     let id = comment.row().id;
-    let mut deleted = Vec::new();
-    let placeholder = db::transaction(async |_| {
+    let (placeholder, deleted) = db::transaction_with_attempts(ATTEMPTS, async |_| {
         let mut current = find::<C>(id).await?;
         if current.descendant_count() > 0 {
             leave_placeholder(&mut current).await?;
-            return Ok(true);
+            return Ok((true, Vec::new()));
         }
+        let mut deleted = Vec::new();
 
         // Delete the comment, then each placeholder above it that has nothing left below.
         loop {
@@ -189,7 +206,7 @@ pub(crate) async fn remove<C: CommentModel>(comment: C) -> laravel::Result<bool>
             }
             current = parent;
         }
-        Ok(false)
+        Ok((false, deleted))
     })
     .await?;
 
@@ -282,23 +299,24 @@ fn check_body(body: &str, config: &CommentsConfig) -> Result<(), CommentError> {
     Ok(())
 }
 
-fn author_values<C: CommentModel>(
-    create: CreateBuilder<C>,
-    author: &Author<'_, C::Author>,
-) -> Result<CreateBuilder<C>, CommentError> {
-    let columns = C::COLUMNS;
-    Ok(match author {
-        Author::User(user) => create.set(columns.author_id, Some(user.commenter_id())),
-        Author::Guest { name, email } => {
-            let (name, email) = (name.trim(), email.trim());
-            if name.is_empty() || !email.contains('@') {
-                return Err(CommentError::InvalidGuest);
-            }
-            create
-                .set(columns.guest_name, Some(name.to_owned()))
-                .set(columns.guest_email, Some(email.to_owned()))
+/// A guest needs a name and an email address.
+fn check_author<U>(author: &Author<'_, U>) -> Result<(), CommentError> {
+    match author {
+        Author::Guest { name, email } if name.trim().is_empty() || !email.contains('@') => {
+            Err(CommentError::InvalidGuest)
         }
-    })
+        _ => Ok(()),
+    }
+}
+
+fn author_values<C: CommentModel>(create: CreateBuilder<C>, author: &Author<'_, C::Author>) -> CreateBuilder<C> {
+    let columns = C::COLUMNS;
+    match author {
+        Author::User(user) => create.set(columns.author_id, Some(user.commenter_id())),
+        Author::Guest { name, email } => create
+            .set(columns.guest_name, Some(name.trim().to_owned()))
+            .set(columns.guest_email, Some(email.trim().to_owned())),
+    }
 }
 
 fn new_comment<U: Commenter>(

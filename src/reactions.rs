@@ -28,7 +28,7 @@ pub struct CommentReaction {
 pub(crate) async fn react<C: CommentModel>(comment: &C, user_id: i64, reaction: &str) -> laravel::Result<bool> {
     check(comment, reaction)?;
     let id = comment.row().id;
-    let added = db::transaction(async |_| {
+    let added = db::transaction_with_attempts(ops::ATTEMPTS, async |_| {
         lock::<C>(id).await?;
         add::<C>(id, user_id, reaction).await
     })
@@ -41,7 +41,7 @@ pub(crate) async fn react<C: CommentModel>(comment: &C, user_id: i64, reaction: 
 
 pub(crate) async fn unreact<C: CommentModel>(comment: &C, user_id: i64, reaction: &str) -> laravel::Result<bool> {
     let id = comment.row().id;
-    let removed = db::transaction(async |_| {
+    let removed = db::transaction_with_attempts(ops::ATTEMPTS, async |_| {
         lock::<C>(id).await?;
         take_back::<C>(id, user_id, reaction).await
     })
@@ -61,7 +61,7 @@ pub(crate) async fn unreact<C: CommentModel>(comment: &C, user_id: i64, reaction
 pub(crate) async fn toggle<C: CommentModel>(comment: &C, user_id: i64, reaction: &str) -> laravel::Result<bool> {
     check(comment, reaction)?;
     let id = comment.row().id;
-    let added = db::transaction(async |_| {
+    let added = db::transaction_with_attempts(ops::ATTEMPTS, async |_| {
         lock::<C>(id).await?;
         if add::<C>(id, user_id, reaction).await? {
             return Ok(true);

@@ -28,6 +28,8 @@ First release.
   `CommentDeleted`, `ReactionAdded`, `ReactionRemoved`.
 - Migrations for `comments`, `comment_reactions`, and `comment_reaction_counts`, and the
   `table.comments()` migration helper.
+- Writes retry when the database aborts them for a deadlock, outside the application's own
+  transactions.
 - Tests on SQLite, PostgreSQL, and MySQL, including concurrent likes and replies, query counts,
   and the README's template.
 

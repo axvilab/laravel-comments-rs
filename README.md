@@ -458,6 +458,10 @@ Application::configure().with_config(|config, _| {
 - **A fixed number of queries per page.** Counting threads, the top-level comments, their
   authors, the replies, their authors, the reaction counts, and the viewer's reactions: seven
   queries for any number of comments. The package's tests check the number.
+- **Deadlocks retried.** Writes run in transactions that the database may abort for a deadlock
+  under heavy concurrency, as MySQL's gap locks make possible. They run again, up to five times;
+  inside a transaction of your own they run once, since only the outermost transaction can retry.
+  Reactions to one comment take turns on its row, so they don't deadlock at all.
 - **Your model, generated.** `comment_model!` writes a plain Laravel Rust model with
   `#[morph_to] commentable` and `#[belongs_to] author`, and implements `CommentModel` and
   `laravel_nestedset::NestedSet` for it. If you need extra columns, write the model yourself and

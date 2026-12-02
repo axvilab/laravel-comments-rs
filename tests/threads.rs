@@ -123,7 +123,18 @@ async fn placeholders_keep_replies_in_place(connection: ConnectionConfig) -> lar
         spam.mark_spam().await?;
         lone_spam.mark_spam().await?;
 
+        // A top-level comment marked as spam stays as a placeholder above its approved reply;
+        // one without approved replies leaves the page, and isn't counted.
+        let mut spam_top = Comment::post(hello.clone(), Author::user(&ann), "Spam top").await?;
+        spam_top.reply(Author::user(&ann), "Under spam top").await?;
+        spam_top.mark_spam().await?;
+        let mut lone_spam_top = Comment::post(hello.clone(), Author::user(&ann), "Lone spam top").await?;
+        lone_spam_top.mark_spam().await?;
+
         let page = Comment::threads(hello).get().await?;
+        assert_eq!(page.total, 2);
+        assert_eq!(bodies(&page.threads), ["Top", "[Hidden]"]);
+        assert_eq!(bodies(&page.threads[1].replies), ["Under spam top"]);
         let top = &page.threads[0];
         assert_eq!(
             bodies(&top.replies),
