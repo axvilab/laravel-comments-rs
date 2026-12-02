@@ -51,7 +51,7 @@ pub use crate::reactions::{CommentReaction, reaction_counts, reactions_of};
 pub use crate::revisions::CommentRevision;
 pub use crate::schema::CommentsBlueprint;
 pub use crate::status::{Status, Visibility};
-pub use crate::thread::{Sort, ThreadNode, ThreadPage, Threads};
+pub use crate::thread::{Location, Sort, ThreadNode, ThreadPage, Threads};
 pub use crate::throttle::throttle;
 
 use crate::mentions::MentionRule;

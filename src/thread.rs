@@ -3,7 +3,7 @@
 use std::cmp::Ordering;
 use std::collections::{BTreeMap, HashMap};
 
-use laravel::db::Builder;
+use laravel::db::{Builder, Condition};
 use laravel::model::Morph;
 use serde::Serialize;
 
@@ -58,6 +58,20 @@ pub struct Threads<C: CommentModel> {
 enum Source<C: CommentModel> {
     On(C::Commentable),
     Thread(String),
+}
+
+/// Where a comment shows on the pages of [`Threads`], from [`Threads::locate`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+pub struct Location {
+    /// The page its thread is on, from 1.
+    pub page: u64,
+    /// The key of the thread's top-level comment.
+    pub thread_id: i64,
+    /// The comment's key.
+    pub comment_id: i64,
+    /// When the comment is deeper than the pages load, the key of its ancestor at the last
+    /// loaded level, whose `more_replies` leads to it.
+    pub cut_at: Option<i64>,
 }
 
 /// A page of threads.
@@ -151,16 +165,85 @@ impl<C: CommentModel> Threads<C> {
         self
     }
 
-    /// Reads the page: a query counting the threads, one for the top-level comments, one for
-    /// their replies, one for each eager-loaded author query, one for the reaction counts, and
-    /// one for the viewer's reactions, however many comments there are.
+    /// Where `comment` shows on these pages: the page its thread is on, the thread's top-level
+    /// comment, and, when the comment is deeper than [`depth`](Self::depth), the comment whose
+    /// `more_replies` leads to it. `None` when its thread isn't on these pages, as for a comment
+    /// on another model or in a thread with nothing approved. For a link to one comment, such as
+    /// in a notification, ask with the same sort, page size, and depth the page uses:
+    ///
+    /// ```no_run
+    /// # use laravel::model::{model, morph};
+    /// # use laravel_comments::{CommentModel, Commenter, Sort};
+    /// # #[model] pub struct User { pub id: i64 }
+    /// # impl Commenter for User { fn commenter_id(&self) -> i64 { self.id } }
+    /// # #[model] pub struct Post { pub id: i64 }
+    /// # #[morph] pub enum Commentable { Post(Post) }
+    /// # laravel_comments::comment_model! { pub struct Comment { commentable: Commentable, author: User } }
+    /// # async fn example(post: Post, comment: Comment) -> laravel::Result<()> {
+    /// if let Some(place) = Comment::threads(post.clone()).sort(Sort::Best).depth(3).locate(&comment).await? {
+    ///     let anchor = place.cut_at.unwrap_or(place.comment_id);
+    ///     let url = format!("/posts/{}?sort=best&page={}#comment-{anchor}", post.id, place.page);
+    /// }
+    /// # Ok(()) }
+    /// ```
+    ///
+    /// The page comes from one query counting the threads before this one, so it's right for
+    /// the order at the time of asking: with [`Sort::Best`], new reactions may move a thread.
     ///
     /// # Errors
     ///
     /// Fails when a query fails.
-    pub async fn get(self) -> laravel::Result<ThreadPage<C>> {
+    pub async fn locate(&self, comment: &C) -> laravel::Result<Option<Location>> {
         let columns = C::COLUMNS;
-        let roots = match &self.source {
+        let key = C::META.key;
+        let row = comment.row();
+        let Some(root) = C::new_query()
+            .filter(self.roots_condition() & columns.thread.eq(row.thread.to_owned()))
+            .first()
+            .await?
+        else {
+            return Ok(None);
+        };
+
+        let top = root.row();
+        let (created_at, id, reactions) = (top.created_at, top.id, top.reactions_count);
+        let same_time = columns.created_at.eq(created_at);
+        let before = match self.sort {
+            Sort::Oldest => columns.created_at.lt(created_at) | (same_time & key.lt(id)),
+            Sort::Newest => columns.created_at.gt(created_at) | (same_time & key.gt(id)),
+            Sort::Best => {
+                columns.reactions_count.gt(reactions)
+                    | (columns.reactions_count.eq(reactions)
+                        & (columns.created_at.lt(created_at) | (columns.created_at.eq(created_at) & key.lt(id))))
+            }
+        };
+        let ahead = C::new_query().filter(self.roots_condition() & before).count().await?;
+
+        let cut_at = match (self.depth, C::depth_column()) {
+            (Some(depth), Some(column)) if row.depth > depth => comment
+                .ancestors()
+                .filter(column.eq(depth))
+                .first()
+                .await?
+                .map(|cut| cut.row().id),
+            _ => None,
+        };
+        Ok(Some(Location {
+            page: ahead / self.per_page + 1,
+            thread_id: id,
+            comment_id: row.id,
+            cut_at,
+        }))
+    }
+
+    /// The top-level comments these pages list.
+    fn roots(&self) -> Builder<C> {
+        C::new_query().filter(self.roots_condition())
+    }
+
+    fn roots_condition(&self) -> Condition {
+        let columns = C::COLUMNS;
+        match &self.source {
             Source::On(on) => {
                 // The threads with something to show: an approved comment anywhere in them. A
                 // removed or unapproved top-level comment shows as a placeholder above its
@@ -172,15 +255,25 @@ impl<C: CommentModel> Threads<C> {
                             & C::where_visible(),
                     )
                     .select_column(columns.thread);
-                C::new_query().filter(
-                    columns.commentable_type.eq(on.morph())
-                        & columns.commentable_id.eq(*on.key())
-                        & C::where_root()
-                        & columns.thread.is_in(shown),
-                )
+                columns.commentable_type.eq(on.morph())
+                    & columns.commentable_id.eq(*on.key())
+                    & C::where_root()
+                    & columns.thread.is_in(shown)
             }
-            Source::Thread(thread) => C::new_query().filter(columns.thread.eq(thread.clone()) & C::where_root()),
-        };
+            Source::Thread(thread) => columns.thread.eq(thread.clone()) & C::where_root(),
+        }
+    }
+
+    /// Reads the page: a query counting the threads, one for the top-level comments, one for
+    /// their replies, one for each eager-loaded author query, one for the reaction counts, and
+    /// one for the viewer's reactions, however many comments there are.
+    ///
+    /// # Errors
+    ///
+    /// Fails when a query fails.
+    pub async fn get(self) -> laravel::Result<ThreadPage<C>> {
+        let columns = C::COLUMNS;
+        let roots = self.roots();
         let total = roots.count().await?;
         let offset = (self.page - 1) * self.per_page;
         let roots = C::with_author(order(roots, self.sort))
