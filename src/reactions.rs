@@ -34,7 +34,7 @@ pub(crate) async fn react<C: CommentModel>(comment: &C, user_id: i64, reaction: 
     })
     .await?;
     if added {
-        dispatch_added(id, user_id, reaction).await?;
+        dispatch_added(comment, user_id, reaction).await?;
     }
     Ok(added)
 }
@@ -49,6 +49,8 @@ pub(crate) async fn unreact<C: CommentModel>(comment: &C, user_id: i64, reaction
     if removed {
         ReactionRemoved {
             comment_id: id,
+            commentable_type: comment.row().commentable_type.name().to_owned(),
+            commentable_id: comment.row().commentable_id,
             user_id,
             reaction: reaction.to_owned(),
         }
@@ -71,10 +73,12 @@ pub(crate) async fn toggle<C: CommentModel>(comment: &C, user_id: i64, reaction:
     })
     .await?;
     if added {
-        dispatch_added(id, user_id, reaction).await?;
+        dispatch_added(comment, user_id, reaction).await?;
     } else {
         ReactionRemoved {
             comment_id: id,
+            commentable_type: comment.row().commentable_type.name().to_owned(),
+            commentable_id: comment.row().commentable_id,
             user_id,
             reaction: reaction.to_owned(),
         }
@@ -188,9 +192,12 @@ async fn take_back<C: CommentModel>(id: i64, user_id: i64, reaction: &str) -> la
     Ok(true)
 }
 
-async fn dispatch_added(id: i64, user_id: i64, reaction: &str) -> laravel::Result<()> {
+async fn dispatch_added<C: CommentModel>(comment: &C, user_id: i64, reaction: &str) -> laravel::Result<()> {
+    let row = comment.row();
     ReactionAdded {
-        comment_id: id,
+        comment_id: row.id,
+        commentable_type: row.commentable_type.name().to_owned(),
+        commentable_id: row.commentable_id,
         user_id,
         reaction: reaction.to_owned(),
     }

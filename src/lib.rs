@@ -17,17 +17,23 @@
 //!
 //! See the README for a walkthrough.
 
+pub mod abilities;
 mod author;
 mod config;
 mod error;
 pub mod events;
+#[cfg(feature = "markdown")]
+pub mod markdown;
+mod mentions;
 mod model;
 mod moderation;
 mod ops;
 mod reactions;
+mod revisions;
 mod schema;
 mod status;
 mod thread;
+mod throttle;
 
 use std::future::Future;
 
@@ -36,15 +42,19 @@ use laravel::container::Registrar;
 use laravel::foundation::ServiceProvider;
 
 pub use crate::author::{Author, Commenter};
-pub use crate::config::{AutoApprove, CommentsConfig, UnknownAutoApprove};
+pub use crate::config::{AutoApprove, BroadcastChannel, CommentsConfig, UnknownAutoApprove, UnknownBroadcastChannel};
 pub use crate::error::CommentError;
+pub use crate::mentions::{CommentMention, mentions};
 pub use crate::model::{CommentColumns, CommentModel, CommentRow};
 pub use crate::moderation::NewComment;
 pub use crate::reactions::{CommentReaction, reaction_counts, reactions_of};
+pub use crate::revisions::CommentRevision;
 pub use crate::schema::CommentsBlueprint;
 pub use crate::status::{Status, Visibility};
 pub use crate::thread::{Sort, ThreadNode, ThreadPage, Threads};
+pub use crate::throttle::throttle;
 
+use crate::mentions::MentionRule;
 use crate::moderation::ModerationRule;
 
 #[doc(hidden)]
@@ -52,10 +62,12 @@ pub mod __private {
     pub use {laravel, laravel_nestedset};
 }
 
-/// Adds the package's settings, its migrations, and the moderation rule.
+/// Adds the package's settings, its migrations, and the application's moderation and mention
+/// rules.
 #[derive(Clone, Default)]
 pub struct CommentsServiceProvider {
     rule: Option<ModerationRule>,
+    mentions: MentionRule,
 }
 
 impl CommentsServiceProvider {
@@ -87,6 +99,29 @@ impl CommentsServiceProvider {
         self.rule = Some(ModerationRule::new(rule));
         self
     }
+
+    /// Turns `@name` mentions on: `rule` gets the names a comment mentions, lowercased, and
+    /// returns the keys of the users they name. Each mentioned user gets one
+    /// [`UserMentioned`](crate::events::UserMentioned) once the comment is visible.
+    ///
+    /// ```no_run
+    /// # use laravel::model::model;
+    /// # #[model] pub struct User { pub id: i64, pub username: String }
+    /// use laravel_comments::CommentsServiceProvider;
+    ///
+    /// let provider = CommentsServiceProvider::new().mentions_with(async |names: Vec<String>| {
+    ///     User::query().filter(User::username.is_in(names)).pluck(User::id).await
+    /// });
+    /// ```
+    #[must_use]
+    pub fn mentions_with<F, Fut>(mut self, rule: F) -> Self
+    where
+        F: Fn(Vec<String>) -> Fut + Send + Sync + 'static,
+        Fut: Future<Output = laravel::Result<Vec<i64>>> + Send + 'static,
+    {
+        self.mentions = MentionRule::new(rule);
+        self
+    }
 }
 
 impl ServiceProvider for CommentsServiceProvider {
@@ -97,5 +132,6 @@ impl ServiceProvider for CommentsServiceProvider {
     fn register(&self, app: &mut Registrar) {
         app.migrations().add(laravel::db::migrations!("database/migrations"));
         app.instance(self.rule.clone().unwrap_or(ModerationRule(None)));
+        app.instance(self.mentions.clone());
     }
 }

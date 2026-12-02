@@ -1,14 +1,16 @@
 //! Posting, replying, editing, moderating, and removing comments.
 
-use laravel::db::{self, Values, col};
+use laravel::db::{self, Values, col, values};
 use laravel::model::{Column, CreateBuilder, Morph, UpdateBuilder};
 
 use crate::author::{Author, Commenter};
 use crate::config::{AutoApprove, CommentsConfig};
 use crate::error::CommentError;
 use crate::events::{CommentApproved, CommentDeleted, CommentEdited, CommentModerated, CommentPosted};
+use crate::mentions::{self, CommentMention};
 use crate::model::CommentModel;
 use crate::moderation::{ModerationRule, NewComment};
+use crate::revisions::CommentRevision;
 use crate::status::Status;
 
 /// How many times a write runs when the database aborts it for a deadlock. With the `mysql`
@@ -38,6 +40,7 @@ pub(crate) async fn post<C: CommentModel>(
     // `create_root_in` would lock more than that on MySQL, where new roots take turns across
     // the table.
     check_author(&author)?;
+    let mentioned = mentions::resolve(body, author_id(&author)).await?;
     let comment: C = db::transaction_with_attempts(ATTEMPTS, async |_| {
         let mut create = author_values::<C>(CreateBuilder::new(), &author)
             .set(columns.commentable_type, on.morph())
@@ -50,11 +53,14 @@ pub(crate) async fn post<C: CommentModel>(
         if let Some(depth) = C::depth_column() {
             create = create.set(depth, 0);
         }
-        create.await
+        let comment: C = create.await?;
+        mentions::record(comment.row().id, &mentioned).await?;
+        Ok(comment)
     })
     .await?;
 
     posted(&comment).await?;
+    mentions::announce(&comment).await?;
     Ok(comment)
 }
 
@@ -87,6 +93,7 @@ pub(crate) async fn reply<C: CommentModel>(
     )
     .await?;
 
+    let mentioned = mentions::resolve(body, author_id(&author)).await?;
     let start = &*parent;
     let reply = db::transaction_with_attempts(ATTEMPTS, async |_| {
         let create = author_values::<C>(CreateBuilder::new(), &author)
@@ -109,12 +116,14 @@ pub(crate) async fn reply<C: CommentModel>(
         if status == Status::Approved {
             adjust_replies::<C>(*anchor.node_key(), 1).await?;
         }
+        mentions::record(reply.row().id, &mentioned).await?;
         Ok(reply)
     })
     .await?;
 
     *parent = find::<C>(parent_id).await?;
     posted(&reply).await?;
+    mentions::announce(&reply).await?;
     Ok(reply)
 }
 
@@ -123,17 +132,45 @@ pub(crate) async fn edit<C: CommentModel>(comment: &mut C, body: &str) -> larave
     let config = config();
     check_body(body, &config)?;
     let row = comment.row();
-    let id = row.id;
+    let (id, author_id, old_body) = (row.id, row.author_id, row.body.to_owned());
     if row.deleted_at.is_some() {
         return Err(CommentError::Deleted { id }.into());
     }
+    if old_body == body {
+        return Ok(());
+    }
 
+    let mentioned = mentions::resolve(body, author_id).await?;
     let columns = C::COLUMNS;
-    UpdateBuilder::new(comment)
-        .set(columns.body, body.to_owned())
-        .set(columns.edited_at, laravel::now())
-        .await?;
-    CommentEdited { comment_id: id }.dispatch().await
+    db::transaction_with_attempts(ATTEMPTS, async |_| {
+        let now = laravel::now().timestamp();
+        if config.revisions {
+            db::table("comment_revisions")
+                .insert(values! { comment_id: id, body: old_body.as_str(), created_at: now })
+                .await?;
+        }
+        let mut values = Values::new()
+            .set(columns.body.name(), body)
+            .set(columns.edited_at.name(), now);
+        if let Some(stamp) = C::META.updated_at {
+            values = values.set(stamp.name, now);
+        }
+        C::new_query().filter(C::META.key.eq(id)).update_values(values).await?;
+        mentions::record(id, &mentioned).await
+    })
+    .await?;
+    *comment = find::<C>(id).await?;
+
+    let row = comment.row();
+    CommentEdited {
+        comment_id: id,
+        commentable_type: row.commentable_type.name().to_owned(),
+        commentable_id: row.commentable_id,
+        status: row.status,
+    }
+    .dispatch()
+    .await?;
+    mentions::announce(&*comment).await
 }
 
 /// Gives `comment` the status `to`.
@@ -166,15 +203,26 @@ pub(crate) async fn moderate<C: CommentModel>(comment: &mut C, to: Status) -> la
     .await?;
     *comment = find::<C>(id).await?;
 
+    let row = comment.row();
+    let (commentable_type, commentable_id) = (row.commentable_type.name().to_owned(), row.commentable_id);
     CommentModerated {
         comment_id: id,
+        commentable_type: commentable_type.clone(),
+        commentable_id,
         from,
         to,
     }
     .dispatch()
     .await?;
     if to == Status::Approved {
-        CommentApproved { comment_id: id }.dispatch().await?;
+        CommentApproved {
+            comment_id: id,
+            commentable_type,
+            commentable_id,
+        }
+        .dispatch()
+        .await?;
+        mentions::announce(&*comment).await?;
     }
     Ok(())
 }
@@ -182,25 +230,27 @@ pub(crate) async fn moderate<C: CommentModel>(comment: &mut C, to: Status) -> la
 /// Removes `comment`: a comment with replies becomes a placeholder, one without is deleted, and
 /// so is every placeholder above it that has no replies left. Returns whether a placeholder stays.
 pub(crate) async fn remove<C: CommentModel>(comment: C) -> laravel::Result<bool> {
-    let id = comment.row().id;
+    let row = comment.row();
+    let (id, commentable_type, commentable_id) = (row.id, row.commentable_type.name().to_owned(), row.commentable_id);
     let (placeholder, deleted) = db::transaction_with_attempts(ATTEMPTS, async |_| {
         let mut current = find::<C>(id).await?;
+        let status = current.row().status;
         if current.descendant_count() > 0 {
             leave_placeholder(&mut current).await?;
-            return Ok((true, Vec::new()));
+            return Ok((true, vec![(id, status)]));
         }
 
         // The comment goes, and so does each placeholder above it whose only reply is the branch
         // that goes: one delete of the highest such placeholder's subtree, one write to the tree.
         let mut top = current;
-        let mut deleted = vec![id];
+        let mut deleted = vec![(id, status)];
         while let Some(parent_id) = top.row().parent_id {
             let parent = find::<C>(parent_id).await?;
             let left_empty = parent.descendant_count() == top.descendant_count() + 1;
             if parent.row().deleted_at.is_none() || !left_empty {
                 break;
             }
-            deleted.push(parent_id);
+            deleted.push((parent_id, parent.row().status));
             top = parent;
         }
         let row = top.row();
@@ -213,19 +263,13 @@ pub(crate) async fn remove<C: CommentModel>(comment: C) -> laravel::Result<bool>
     })
     .await?;
 
-    if placeholder {
-        CommentDeleted {
-            comment_id: id,
-            placeholder: true,
-        }
-        .dispatch()
-        .await?;
-        return Ok(true);
-    }
-    for comment_id in deleted {
+    for (comment_id, status) in deleted {
         CommentDeleted {
             comment_id,
-            placeholder: false,
+            commentable_type: commentable_type.clone(),
+            commentable_id,
+            placeholder,
+            status,
         }
         .dispatch()
         .await?;
@@ -233,9 +277,19 @@ pub(crate) async fn remove<C: CommentModel>(comment: C) -> laravel::Result<bool>
     Ok(placeholder)
 }
 
-/// Clears the text and the author of `comment`, keeping its place in the tree for its replies.
+/// Clears the text and the author of `comment`, with its earlier texts and its mentions, keeping
+/// its place in the tree for its replies.
 async fn leave_placeholder<C: CommentModel>(comment: &mut C) -> laravel::Result<()> {
     let columns = C::COLUMNS;
+    let id = comment.row().id;
+    CommentRevision::query()
+        .filter(CommentRevision::comment_id.eq(id))
+        .delete()
+        .await?;
+    CommentMention::query()
+        .filter(CommentMention::comment_id.eq(id))
+        .delete()
+        .await?;
     UpdateBuilder::new(comment)
         .set(columns.body, String::new())
         .set(columns.author_id, None::<i64>)
@@ -276,6 +330,13 @@ pub(crate) async fn bump<C: CommentModel>(id: i64, counter: Column<C, i64>, by: 
     }
     C::new_query().filter(C::META.key.eq(id)).update_values(values).await?;
     Ok(())
+}
+
+fn author_id<U: Commenter>(author: &Author<'_, U>) -> Option<i64> {
+    match author {
+        Author::User(user) => Some(user.commenter_id()),
+        Author::Guest { .. } => None,
+    }
 }
 
 async fn posted<C: CommentModel>(comment: &C) -> laravel::Result<()> {

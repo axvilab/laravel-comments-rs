@@ -4,6 +4,31 @@ All notable changes to this package are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and the package follows
 [Semantic Versioning](https://semver.org/).
 
+## [0.2.0] - 2026-12-03
+
+### Added
+
+- `@name` mentions: `CommentsServiceProvider::mentions_with` finds the users, `comment_mentions`
+  keeps them, and `UserMentioned` announces each one once the comment is visible; the
+  `mentions` function parses a text.
+- Edit history: `comment_revisions` keeps the text before each edit, `comment.revisions()` reads
+  it, `COMMENTS_REVISIONS` turns it off.
+- `comment_policy!` and the `abilities` functions: authors edit within `COMMENTS_EDIT_WINDOW` and
+  remove their own, moderators (`Commenter::is_moderator`) do everything.
+- `throttle`: `COMMENTS_RATE_LIMIT` comments a minute per user or guest IP address.
+- The `markdown` feature: `markdown::to_html`, `comment.body_html()`, and `body_html` on thread
+  nodes, rendered with `pulldown-cmark` and cleaned with `ammonia`, tested against script and
+  request injection.
+- Broadcasting: with `COMMENTS_BROADCAST=public` or `private`, the events broadcast on
+  `comments.{commentable_type}.{commentable_id}`, except for comments nobody else may see yet.
+
+### Changed
+
+- Every event carries `commentable_type` and `commentable_id`; `CommentEdited` and `CommentDeleted`
+  also carry the comment's status. The events are `#[non_exhaustive]`.
+- A removed comment that leaves a placeholder loses its earlier texts and mentions too.
+- Editing a comment to the same text changes nothing.
+
 ## [0.1.0] - 2026-12-03
 
 First release.
@@ -36,4 +61,5 @@ First release.
 - Tests on SQLite, PostgreSQL, and MySQL, including concurrent likes and replies, query counts,
   and the README's template.
 
+[0.2.0]: https://github.com/axvilab/laravel-comments-rs/releases/tag/v0.2.0
 [0.1.0]: https://github.com/axvilab/laravel-comments-rs/releases/tag/v0.1.0

@@ -10,6 +10,7 @@ use laravel_nestedset::NestedSet;
 use serde::Serialize;
 
 use crate::author::{Author, Commenter};
+use crate::revisions::CommentRevision;
 use crate::status::{Status, Visibility};
 use crate::thread::Threads;
 use crate::{ops, reactions};
@@ -160,6 +161,20 @@ pub trait CommentModel: NestedSet<Key = i64> + Serialize {
         reaction: &str,
     ) -> impl Future<Output = laravel::Result<bool>> + Send {
         Box::pin(reactions::toggle(self, user.commenter_id(), reaction))
+    }
+
+    /// The texts the comment had before its edits, newest first. `COMMENTS_REVISIONS=false`
+    /// stops keeping them; a removed comment's are deleted with its text.
+    fn revisions(&self) -> Builder<CommentRevision> {
+        CommentRevision::query()
+            .filter(CommentRevision::comment_id.eq(self.row().id))
+            .order_by(CommentRevision::id.desc())
+    }
+
+    /// The text as safe HTML, rendered from Markdown by [`markdown::to_html`](crate::markdown::to_html).
+    #[cfg(feature = "markdown")]
+    fn body_html(&self) -> String {
+        crate::markdown::to_html(self.row().body)
     }
 
     /// The threads on `on`: its top-level comments with their replies, a page at a time.

@@ -19,6 +19,27 @@ impl Commenter for User {
     fn commenter_id(&self) -> i64 {
         self.id
     }
+
+    fn is_moderator(&self) -> bool {
+        self.name == "Moderator"
+    }
+}
+
+laravel_comments::comment_policy! {
+    /// The test application's comment policy.
+    pub struct CommentPolicy for Comment
+}
+
+/// Mentions name users by their lowercased name.
+pub fn with_mentions() -> CommentsServiceProvider {
+    CommentsServiceProvider::new().mentions_with(async |names: Vec<String>| {
+        let users = User::all().await?;
+        Ok(users
+            .into_iter()
+            .filter(|user| names.contains(&user.name.to_lowercase()))
+            .map(|user| user.id)
+            .collect())
+    })
 }
 
 #[model]

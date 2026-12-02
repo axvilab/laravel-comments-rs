@@ -87,6 +87,9 @@ pub struct ThreadNode<C> {
     /// The comment with its author, when it's [`Visibility::Visible`]. A placeholder carries
     /// nothing of a removed or unapproved comment.
     pub comment: Option<C>,
+    /// The comment's text as safe HTML, rendered from Markdown, when it's visible.
+    #[cfg(feature = "markdown")]
+    pub body_html: Option<String>,
     /// The number of each reaction.
     pub reactions: BTreeMap<String, i64>,
     /// The viewer's reactions, when the query has a viewer.
@@ -261,6 +264,8 @@ impl Arrange {
         Some(ThreadNode {
             id,
             visibility,
+            #[cfg(feature = "markdown")]
+            body_html: (visibility == Visibility::Visible).then(|| comment.body_html()),
             comment: (visibility == Visibility::Visible).then_some(comment),
             reactions: counts.remove(&id).unwrap_or_default(),
             viewer_reactions: mine.remove(&id).unwrap_or_default(),
