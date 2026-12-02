@@ -10,7 +10,7 @@ use serde::Serialize;
 use crate::author::Commenter;
 use crate::model::CommentModel;
 use crate::reactions::{reaction_counts, reactions_of};
-use crate::status::{Status, Visibility};
+use crate::status::Visibility;
 
 /// The order of top-level comments, and of the replies to each comment.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize)]
@@ -158,12 +158,24 @@ impl<C: CommentModel> Threads<C> {
     pub async fn get(self) -> laravel::Result<ThreadPage<C>> {
         let columns = C::COLUMNS;
         let roots = match &self.source {
-            Source::On(on) => C::new_query().filter(
-                columns.commentable_type.eq(on.morph())
-                    & columns.commentable_id.eq(*on.key())
-                    & C::where_root()
-                    & (columns.status.eq(Status::Approved) | columns.deleted_at.is_not_null()),
-            ),
+            Source::On(on) => {
+                // The threads with something to show: an approved comment anywhere in them. A
+                // removed or unapproved top-level comment shows as a placeholder above its
+                // approved replies, and a thread with nothing approved is left out.
+                let shown = C::new_query()
+                    .filter(
+                        columns.commentable_type.eq(on.morph())
+                            & columns.commentable_id.eq(*on.key())
+                            & C::where_visible(),
+                    )
+                    .select_column(columns.thread);
+                C::new_query().filter(
+                    columns.commentable_type.eq(on.morph())
+                        & columns.commentable_id.eq(*on.key())
+                        & C::where_root()
+                        & columns.thread.is_in(shown),
+                )
+            }
             Source::Thread(thread) => C::new_query().filter(columns.thread.eq(thread.clone()) & C::where_root()),
         };
         let total = roots.count().await?;
