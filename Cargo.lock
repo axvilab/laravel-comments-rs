@@ -1628,12 +1628,13 @@ dependencies = [
 
 [[package]]
 name = "laravel-nestedset"
-version = "0.2.2"
+version = "0.2.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "b83a233bf1a057274bac7433624cdfec5a93d1f7f4cbcfec042d2959315b3598"
+checksum = "0578ece8382d272e4951144db80cf4dfe9f5889b676778d01e7e5cab4d68acc1"
 dependencies = [
  "laravel-rust",
  "serde",
+ "tokio",
 ]
 
 [[package]]

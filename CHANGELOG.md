@@ -29,7 +29,8 @@ First release.
 - Migrations for `comments`, `comment_reactions`, and `comment_reaction_counts`, and the
   `table.comments()` migration helper.
 - The `mysql` feature: on MySQL and MariaDB, replies lock their thread with a named lock
-  (laravel-nestedset 0.2.2), so writes to neighbouring threads don't deadlock.
+  (laravel-nestedset 0.2.3), so writes to neighbouring threads don't deadlock, and several
+  writes to one thread inside a transaction of the application's share the lock.
 - Writes retry when the database aborts them for a deadlock, outside the application's own
   transactions.
 - Tests on SQLite, PostgreSQL, and MySQL, including concurrent likes and replies, query counts,
