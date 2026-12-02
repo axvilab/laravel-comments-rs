@@ -58,6 +58,17 @@ laravel-comments = "0.1"
 The package uses the database driver your application enables on `laravel-rust`: SQLite,
 PostgreSQL, MySQL, or MariaDB. It needs Rust 1.99 or later, like Laravel Rust itself.
 
+On MySQL and MariaDB, enable the `mysql` feature:
+
+```toml
+[dependencies]
+laravel-comments = { version = "0.1", features = ["mysql"] }
+```
+
+It makes replies lock their thread with a named lock. Without it, InnoDB's gap locks make
+concurrent writes to neighbouring threads deadlock; the package then retries them, but under
+load they keep waiting on each other.
+
 Register the service provider in `src/app.rs`:
 
 ```rust
@@ -458,10 +469,11 @@ Application::configure().with_config(|config, _| {
 - **A fixed number of queries per page.** Counting threads, the top-level comments, their
   authors, the replies, their authors, the reaction counts, and the viewer's reactions: seven
   queries for any number of comments. The package's tests check the number.
-- **Deadlocks retried.** Writes run in transactions that the database may abort for a deadlock
-  under heavy concurrency, as MySQL's gap locks make possible. They run again, up to five times;
-  inside a transaction of your own they run once, since only the outermost transaction can retry.
-  Reactions to one comment take turns on its row, so they don't deadlock at all.
+- **No deadlocks between threads.** On PostgreSQL a reply locks its thread with an advisory lock,
+  and on MySQL, with the `mysql` feature, with a named lock, writing rows by key so InnoDB takes
+  no gap locks. Reactions to one comment take turns on its row. Should the database still abort a
+  write for a deadlock, it runs again, up to five times; inside a transaction of your own it runs
+  once, since only the outermost transaction can retry.
 - **Your model, generated.** `comment_model!` writes a plain Laravel Rust model with
   `#[morph_to] commentable` and `#[belongs_to] author`, and implements `CommentModel` and
   `laravel_nestedset::NestedSet` for it. If you need extra columns, write the model yourself and

@@ -11,10 +11,11 @@ use crate::model::CommentModel;
 use crate::moderation::{ModerationRule, NewComment};
 use crate::status::Status;
 
-/// How many times a write runs when the database aborts it for a deadlock. MySQL's gap locks
-/// make deadlocks between concurrent writes to neighbouring threads possible; its documentation
-/// tells applications to run the transaction again. Inside a transaction of the application's,
-/// the write runs once, as only the outermost transaction can retry.
+/// How many times a write runs when the database aborts it for a deadlock. With the `mysql`
+/// feature, writes to different threads don't deadlock on MySQL; the retries cover what's left,
+/// as MySQL's documentation advises, and applications that leave the feature off. Inside a
+/// transaction of the application's, the write runs once, as only the outermost transaction can
+/// retry.
 pub(crate) const ATTEMPTS: u32 = 5;
 
 pub(crate) fn config() -> CommentsConfig {
@@ -188,23 +189,25 @@ pub(crate) async fn remove<C: CommentModel>(comment: C) -> laravel::Result<bool>
             leave_placeholder(&mut current).await?;
             return Ok((true, Vec::new()));
         }
-        let mut deleted = Vec::new();
 
-        // Delete the comment, then each placeholder above it that has nothing left below.
-        loop {
-            let row = current.row();
-            let (key, parent_id, approved) = (row.id, row.parent_id, row.status == Status::Approved);
-            current.delete_subtree().await?;
-            deleted.push(key);
-            let Some(parent_id) = parent_id else { break };
-            if approved {
-                adjust_replies::<C>(parent_id, -1).await?;
-            }
+        // The comment goes, and so does each placeholder above it whose only reply is the branch
+        // that goes: one delete of the highest such placeholder's subtree, one write to the tree.
+        let mut top = current;
+        let mut deleted = vec![id];
+        while let Some(parent_id) = top.row().parent_id {
             let parent = find::<C>(parent_id).await?;
-            if parent.row().deleted_at.is_none() || parent.descendant_count() > 0 {
+            let left_empty = parent.descendant_count() == top.descendant_count() + 1;
+            if parent.row().deleted_at.is_none() || !left_empty {
                 break;
             }
-            current = parent;
+            deleted.push(parent_id);
+            top = parent;
+        }
+        let row = top.row();
+        let (parent_id, approved) = (row.parent_id, row.status == Status::Approved);
+        top.delete_subtree().await?;
+        if let (Some(parent_id), true) = (parent_id, approved) {
+            adjust_replies::<C>(parent_id, -1).await?;
         }
         Ok((false, deleted))
     })
