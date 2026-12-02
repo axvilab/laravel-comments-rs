@@ -3,6 +3,7 @@ mod support;
 use laravel::config::database::ConnectionConfig;
 use laravel::db::{self, col};
 use laravel_comments::{Author, CommentError, CommentModel, CommentsConfig, reaction_counts, reactions_of};
+use laravel_nestedset::NestedSet;
 
 use crate::support::{Comment, on_each_database, post, user};
 
@@ -154,7 +155,55 @@ async fn removing_keeps_threads_whole(connection: ConnectionConfig) -> laravel::
     .await
 }
 
+/// Removing the last reply under a chain of placeholders takes the whole chain, and only it.
+async fn removing_prunes_a_chain_of_placeholders(connection: ConnectionConfig) -> laravel::Result<()> {
+    let app = support::app(connection).await?;
+    app.scope(async || {
+        let ann = user("Ann").await?;
+        let mut top = Comment::post(post("Hello").await?, Author::user(&ann), "Top").await?;
+        let mut a = top.reply(Author::user(&ann), "A").await?;
+        let mut b = a.reply(Author::user(&ann), "B").await?;
+        let leaf = b.reply(Author::user(&ann), "Leaf").await?;
+        let sibling = top.reply(Author::user(&ann), "Sibling").await?;
+        assert!(a.clone().remove().await?);
+        assert!(b.clone().remove().await?);
+
+        assert!(!leaf.clone().remove().await?);
+        for gone in [&leaf, &b, &a] {
+            assert!(Comment::find(gone.id).await?.is_none(), "{} is gone", gone.body);
+        }
+        let top = support::reload(&top).await?;
+        assert_eq!((top.lft, top.rgt, top.replies_count), (1, 4, 1));
+        assert!(Comment::find(sibling.id).await?.is_some());
+        let report = Comment::check_tree().await?;
+        assert!(!report.is_broken(), "{report:?}");
+        Ok(())
+    })
+    .await
+}
+
+/// Several writes to one thread inside a transaction of the application's.
+async fn writes_inside_an_application_transaction(connection: ConnectionConfig) -> laravel::Result<()> {
+    let app = support::app(connection).await?;
+    app.scope(async || {
+        let ann = user("Ann").await?;
+        let hello = post("Hello").await?;
+        let top = db::transaction(async |_| {
+            let mut top = Comment::post(hello.clone(), Author::user(&ann), "Top").await?;
+            top.reply(Author::user(&ann), "One").await?;
+            top.reply(Author::user(&ann), "Two").await?;
+            Ok(top)
+        })
+        .await?;
+        assert_eq!((top.lft, top.rgt, top.replies_count), (1, 6, 2));
+        Ok(())
+    })
+    .await
+}
+
 on_each_database! {
+    removing_prunes_a_chain_of_placeholders => "comments_prune_chain",
+    writes_inside_an_application_transaction => "comments_app_transaction",
     reactions_are_counted_once_per_user => "comments_reactions",
     concurrent_likes_count_once => "comments_concurrent_likes",
     only_visible_comments_take_reactions => "comments_reaction_visible",
