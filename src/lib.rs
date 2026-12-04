@@ -124,13 +124,15 @@ impl CommentsServiceProvider {
     }
 }
 
+laravel::db::migrations!(fn migrations = "database/migrations");
+
 impl ServiceProvider for CommentsServiceProvider {
     fn config(&self, config: &mut Config, env: &Env) {
         config.discover(env!("CARGO_CRATE_NAME"), env);
     }
 
     fn register(&self, app: &mut Registrar) {
-        app.migrations().add(laravel::db::migrations!("database/migrations"));
+        app.migrations().add(migrations());
         app.instance(self.rule.clone().unwrap_or(ModerationRule(None)));
         app.instance(self.mentions.clone());
     }
