@@ -4,6 +4,13 @@ All notable changes to this package are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and the package follows
 [Semantic Versioning](https://semver.org/).
 
+## [0.3.0] - 2026-12-04
+
+### Changed
+
+- Requires `laravel-rust` 0.2 and laravel-nestedset 0.3. Applications on laravel-rust 0.1 stay on
+  laravel-comments 0.2.
+
 ## [0.2.1] - 2026-12-03
 
 ### Added
@@ -69,6 +76,7 @@ First release.
 - Tests on SQLite, PostgreSQL, and MySQL, including concurrent likes and replies, query counts,
   and the README's template.
 
+[0.3.0]: https://github.com/axvilab/laravel-comments-rs/releases/tag/v0.3.0
 [0.2.1]: https://github.com/axvilab/laravel-comments-rs/releases/tag/v0.2.1
 [0.2.0]: https://github.com/axvilab/laravel-comments-rs/releases/tag/v0.2.0
 [0.1.0]: https://github.com/axvilab/laravel-comments-rs/releases/tag/v0.1.0
