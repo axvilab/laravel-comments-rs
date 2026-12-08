@@ -64,7 +64,7 @@ Inertia and React, or htmx.
 
 ```toml
 [dependencies]
-laravel-comments = "0.3"
+laravel-comments = "0.4"
 ```
 
 The package uses the database driver your application enables on `laravel-rust`: SQLite,
@@ -74,7 +74,7 @@ On MySQL and MariaDB, enable the `mysql` feature:
 
 ```toml
 [dependencies]
-laravel-comments = { version = "0.3", features = ["mysql"] }
+laravel-comments = { version = "0.4", features = ["mysql"] }
 ```
 
 It makes replies lock their thread with a named lock. Without it, InnoDB's gap locks make
@@ -497,7 +497,7 @@ pub async fn store(post: Post, Authenticated(user): Authenticated<User>, request
 With the `markdown` feature, comments may be written in Markdown and shown as safe HTML:
 
 ```toml
-laravel-comments = { version = "0.3", features = ["markdown"] }
+laravel-comments = { version = "0.4", features = ["markdown"] }
 ```
 
 `comment.body_html()` and `laravel_comments::markdown::to_html(text)` render it, and each visible
