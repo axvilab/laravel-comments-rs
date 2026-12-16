@@ -4,6 +4,13 @@ All notable changes to this package are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and the package follows
 [Semantic Versioning](https://semver.org/).
 
+## [0.5.0] - 2026-12-16
+
+### Changed
+
+- Requires Laravel Rust 0.4. Applications on 0.3 stay on laravel-comments 0.4.
+- Requires laravel-nestedset 0.5.
+
 ## [0.4.0] - 2026-12-09
 
 ### Changed
