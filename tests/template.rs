@@ -5,10 +5,10 @@ use laravel_comments::{Author, CommentModel};
 
 use crate::support::{Comment, post, user};
 
-/// The README's template renders a thread page, with placeholders, reactions, and the viewer's
+/// The documentation's template renders a thread page, with placeholders, reactions, and the viewer's
 /// own reactions, and escapes comment text.
 #[tokio::test]
-async fn the_readme_template_renders_a_page() -> laravel::Result<()> {
+async fn the_documented_template_renders_a_page() -> laravel::Result<()> {
     let mut connection = laravel::config::database::ConnectionConfig::new("sqlite::memory:");
     connection.max_connections = 1;
     let app = support::configure(connection)

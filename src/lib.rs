@@ -15,7 +15,8 @@
 //! # ;
 //! ```
 //!
-//! See the README for a walkthrough.
+//! The [documentation](https://github.com/axvilab/laravel-comments-rs/blob/main/docs/index.md) is a
+//! walkthrough.
 
 pub mod abilities;
 mod author;
