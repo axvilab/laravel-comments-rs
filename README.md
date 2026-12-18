@@ -1,3 +1,7 @@
+<p align="center">
+  <img src="https://raw.githubusercontent.com/axvilab/laravel-comments-rs/main/assets/logo.png" alt="laravel-comments" width="128">
+</p>
+
 # laravel-comments
 
 [![Crates.io](https://img.shields.io/crates/v/laravel-comments.svg)](https://crates.io/crates/laravel-comments)
