@@ -6,19 +6,19 @@ order: 1
 
 # Installation
 
-You need Laravel Rust 0.4 and Rust 1.99 or later.
+You need Laravel Rust 0.5 and Rust 1.99 or later.
 
 ## Add the crate
 
 ```toml
 [dependencies]
-laravel-comments = "0.5"
+laravel-comments = "0.6"
 ```
 
 It uses the database driver your application has on `laravel-rust`. On MySQL and MariaDB turn on one feature more:
 
 ```toml
-laravel-comments = { version = "0.5", features = ["mysql"] }
+laravel-comments = { version = "0.6", features = ["mysql"] }
 ```
 
 It keeps replies written at the same moment from blocking each other.

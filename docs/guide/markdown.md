@@ -9,7 +9,7 @@ order: 8
 Turn on the feature:
 
 ```toml
-laravel-comments = { version = "0.5", features = ["markdown"] }
+laravel-comments = { version = "0.6", features = ["markdown"] }
 ```
 
 Each visible comment of [a page of threads](reading.md) then has `body_html`. For one comment, or for any text:
