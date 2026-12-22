@@ -37,7 +37,7 @@ template, Inertia or htmx.
 
 ```toml
 [dependencies]
-laravel-comments = "0.5"
+laravel-comments = "0.6"
 ```
 
 On MySQL and MariaDB add `features = ["mysql"]`. Register the provider in `src/app.rs`:
